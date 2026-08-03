@@ -1,0 +1,14 @@
+# Build artifacts
+*.o
+/tools/count
+/tools/clear
+/tools/wipe
+/tools/delete
+/tools/elanmoc_count
+/tools/elanmoc_clear
+/tools/elanmoc_wipe
+/tools/elanmoc_delete
+
+# Editor cruft
+*.swp
+*~
