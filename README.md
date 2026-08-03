@@ -1,61 +1,41 @@
-# ELAN 04f3:0c90 fingerprint reader on Linux
+# Elan 04f3:0c90 fingerprint reader on Linux
 
-Everything needed to get the **Elan Microelectronics `04f3:0c90` (ELAN:ARM-M4)**
-fingerprint reader working on **Linux Mint / Ubuntu** — verified on an
-**ASUS Vivobook 15** running Linux Mint 22.3 (Cinnamon).
+Getting the Elan Microelectronics `04f3:0c90` (ELAN:ARM-M4) fingerprint reader to work on Linux Mint / Ubuntu. Tested on an ASUS Vivobook 15 running Linux Mint 22.3.
 
-This sensor is not supported by stock `libfprint`. It needs the community
-patch in [`mlintangmz2765/libfprint-elan-04f3-0c90`](https://github.com/mlintangmz2765/libfprint-elan-04f3-0c90)
-(the same patch was submitted upstream as
-[libfprint MR 641](https://gitlab.freedesktop.org/libfprint/libfprint/-/merge_requests/641)).
+Stock `libfprint` doesn't support this sensor. You need the patch from the `mlintangmz2765/libfprint-elan-04f3-0c90` GitHub repository (also submitted upstream as libfprint MR 641 on GitLab).
 
-This repository adds what the patch alone does not explain:
+This repo provides:
+- A copy-paste install guide for Ubuntu/Mint (including PAM setup).
+- A documented fix for the `verify-no-match` error (you will likely run into this).
+- Raw USB diagnostic tools to check the on-chip template storage, since `fprintd` abstracts away what the hardware is actually doing.
 
-- a **step-by-step, copy-paste installation guide** for Mint/Ubuntu, including
-  PAM and login setup
-- the **troubleshooting for `verify-no-match`**, the single most confusing
-  failure you will hit with this sensor
-- **raw USB diagnostic tools** (in [`tools/`](tools/)) to inspect the
-  on-chip template storage, because `fprintd` hides what is really going on
+## What you need to know
 
-## Quick summary of findings
+- **Driver logic:** The sensor uses the `elanmoc` protocol but deviates in a few places (requires set-mode `0x00`, 11 enroll steps, and ignores specific commands like `43 21`).
+- **Kernel:** Pure userspace over `libusb`. No kernel modules needed.
+- **Storage:** Match-on-chip with 9 hardware slots. Templates live entirely on the sensor, not your drive.
+- **Clearing the chip:** You cannot currently clear the chip from Linux. `remove_all` (`40 ff 98`) times out, and `delete` (`40 ff 13`) fails. Right now, only Windows Hello can clear it.
+- **The `verify-no-match` bug:** If the chip has multiple templates for the same finger (e.g., from factory testing or a previous OS), the hardware decides which one to match against. If `fprintd` expects a different internal ID, authentication fails. The workaround is to enroll a finger that has *never* been saved to the chip before.
 
-| Topic | Finding |
-|---|---|
-| Driver | `04f3:0c90` speaks the `elanmoc` protocol but deviates in 5 ways; needs the patch (set-mode `0x00`, 11 enroll steps, no `43 21`, `40 ff 12`, `40 ff 03`) |
-| Kernel | No kernel module needed. Pure userspace via `libusb`. |
-| Storage | Match-on-chip sensor with **9 on-chip slots**. Templates live on the chip, not on disk. |
-| **Clearing** | **The chip cannot be cleared from Linux.** `remove_all` (`40 ff 98`) times out, `delete` (`40 ff 13`) replies `40 ff`. Only Windows Hello can clear it. |
-| **verify-no-match** | Caused by multiple templates for the *same finger* on the chip (factory leftovers, prior OS enrolls). The chip decides which one to match against; `fprintd` then sees a user id that does not match its stored print. |
-| **Workaround** | Enroll a finger that has **no other template** on the chip. Do not re-enroll a finger that previously failed. |
+## Repo layout
 
-## Repository layout
-
-```
-README.md              this guide
+```text
+README.md
 docs/
-  INSTALL.md           full copy-paste install for Mint/Ubuntu
-  TROUBLESHOOTING.md   verify-no-match, "already open", common errors
+  INSTALL.md           Full Ubuntu/Mint setup guide
+  TROUBLESHOOTING.md   Fixes for verify-no-match and "already open" errors
 tools/
-  elanmoc_count.c      read-only: report how many templates are on the chip
-  elanmoc_clear.c      raw send remove_all + enrolled count (early prototype)
-  elanmoc_wipe.c       full driver-init sequence then remove_all
-  elanmoc_delete.c     delete a template by user id (vendor command)
+  elanmoc_count.c      Read-only check for how many templates are on the chip
+  elanmoc_clear.c      WIP: raw send remove_all
+  elanmoc_wipe.c       WIP: driver init + remove_all
+  elanmoc_delete.c     WIP: delete template by user ID
 ```
 
-## Getting started
+## Using the diagnostic tools
 
-Head to **[docs/INSTALL.md](docs/INSTALL.md)** for the full installation.
+These tools talk directly to the chip over `libusb`, replicating the libfprint `elanmoc` init sequence. It's the only way to bypass `fprintd` and see what's actually occupying the hardware slots.
 
-If your sensor enrolled fine but **verify returns `verify-no-match`**, read
-**[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)** first — that is the
-one that trips everyone up.
-
-## Tools
-
-The tools talk to the chip directly over `libusb` and mirror the exact
-command sequences from libfprint's `elanmoc` driver. They are the only way
-to see how many templates are actually stored on the chip:
+Compile and run:
 
 ```bash
 gcc -o count elanmoc_count.c $(pkg-config --cflags --libs libusb-1.0)
@@ -64,22 +44,11 @@ sudo ./count
 sudo systemctl start fprintd
 ```
 
-Output `40 08` means **8 of 9 slots are occupied**. If that count is high
-and you have failing fingers, the chip is full of templates Linux cannot
-delete — see the troubleshooting doc.
+If the output says `40 08`, it means 8 out of 9 slots are full. If the chip is full and your authentication is failing, you are probably hitting the phantom template issue. Read `docs/TROUBLESHOOTING.md` for the workaround.
 
-## License
+## License and credits
 
-The C tools are derived from the protocol implementation in
-[libfprint](https://gitlab.freedesktop.org/libfprint/libfprint), which is
-**LGPL-2.1-or-later**. This repository is therefore also **LGPL-2.1-or-later**.
-
-The installation guide and this documentation are released under the same
-terms.
-
-## Credits
-
-- [mlintangmz2765](https://github.com/mlintangmz2765) — reverse-engineered
-  the protocol differences and wrote the `04f3:0c90` patch
+- Tools are derived from `libfprint` (LGPL-2.1-or-later). The repo shares this license.
+- Patch and protocol reverse-engineering by mlintangmz2765.
 - [libfprint](https://gitlab.freedesktop.org/libfprint/libfprint) — the
   `elanmoc` driver this all builds on
